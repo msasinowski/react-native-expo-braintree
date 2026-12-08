@@ -61,9 +61,7 @@ export const withExpoBraintreePlugin: ConfigPlugin<ExpoBraintreePluginProps> = (
 ) => {
   // Android mods
   let config = withExpoBraintreeAndroid(expoConfig, props);
-  if (props?.initialize3DSecure === 'true') {
-    config = withExpoBraintreeAndroidGradle(config);
-  }
+  config = withExpoBraintreeAndroidGradle(config);
   // IOS mods
   const needsBraintreeIosUrlScheme =
     props?.initializeVenmo === 'true' ||
