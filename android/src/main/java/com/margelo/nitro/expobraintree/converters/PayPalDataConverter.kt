@@ -13,7 +13,7 @@ class PayPalDataConverter {
     fun convertPaypalDataAccountNonce(payPalAccountNonce: PayPalAccountNonce): WritableMap {
       val result: WritableMap = Arguments.createMap()
       result.putString("nonce", payPalAccountNonce.string)
-      result.putString("payerId", payPalAccountNonce.payerId)
+      result.putString("payerID", payPalAccountNonce.payerId)
       result.putString("email", payPalAccountNonce.email)
       result.putString("firstName", payPalAccountNonce.firstName)
       result.putString("lastName", payPalAccountNonce.lastName)

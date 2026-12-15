@@ -30,6 +30,7 @@ import com.margelo.nitro.expobraintree.enums.GOOGLE_PAY_ERROR_TYPES
 import com.margelo.nitro.expobraintree.enums.THREE_D_SECURE_ERROR_TYPES
 import com.margelo.nitro.expobraintree.handlers.ExpoBraintreeModuleHandlers
 import com.margelo.nitro.expobraintree.store.PendingRequestStore
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableNativeMap
@@ -55,6 +56,23 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
   private val payPalLauncher by lazy { PayPalLauncher() }
   private val venmoLauncher by lazy { VenmoLauncher() }
 
+  private var registeredReactContext: WeakReference<ReactApplicationContext>? = null
+  private var activeActivityRef: WeakReference<FragmentActivity>? = null
+  private var isLifecycleRegistered = false
+
+  private val activityEventListener = object : BaseActivityEventListener() {
+    override fun onNewIntent(intent: Intent) {
+      val activePromise = promiseRefInstance ?: return
+      if (intent.data == null || !isWebPaymentPending()) return
+      val activity = (NitroModules.applicationContext?.currentActivity as? FragmentActivity)
+        ?: activeActivityRef?.get()
+        ?: return
+      activity.intent = intent
+      handlePendingBrowserReturn(activity, intent, activePromise)
+      activity.intent = Intent(Intent.ACTION_MAIN)
+    }
+  }
+
   private val activityLifecycleCallbacks: Application.ActivityLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
     override fun onActivityResumed(activity: Activity) {
       if (activity !is FragmentActivity) return
@@ -77,10 +95,23 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
 
   init {
     currentInstance = WeakReference(this)
+    ensureListenersRegistered()
+  }
+
+  private fun ensureListenersRegistered() {
     try {
-      val app = NitroModules.applicationContext?.applicationContext as? Application
-      if (app != null) {
-        app.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
+      val reactContext = NitroModules.applicationContext ?: return
+      if (!isLifecycleRegistered) {
+        val app = reactContext.applicationContext as? Application
+        if (app != null) {
+          app.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
+          isLifecycleRegistered = true
+        }
+      }
+      if (registeredReactContext?.get() !== reactContext) {
+        registeredReactContext?.get()?.removeActivityEventListener(activityEventListener)
+        reactContext.addActivityEventListener(activityEventListener)
+        registeredReactContext = WeakReference(reactContext)
       }
     } catch (_: Exception) {}
   }
@@ -114,15 +145,21 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
       val result = payPalLauncher.handleReturnToApp(pending, intent)
       when (result) {
         is PayPalPaymentAuthResult.Success -> {
-          payPalClientRefInstance?.tokenize(result) { tokenResult ->
-            handlePayPalTokenResult(tokenResult, promise)
-            PendingRequestStore.instance.clearPayPalPendingRequest(activity)
+          PendingRequestStore.instance.clearPayPalPendingRequest(activity)
+          val client = payPalClientRefInstance
+          if (client != null) {
+            client.tokenize(result) { tokenResult ->
+              handlePayPalTokenResult(tokenResult, promise)
+              clearInstanceReferences()
+            }
+          } else {
+            moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, "PayPalClient not initialized", promise)
             clearInstanceReferences()
           }
         }
         is PayPalPaymentAuthResult.Failure -> {
-          moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, result.error?.message, promise)
           PendingRequestStore.instance.clearPayPalPendingRequest(activity)
+          moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, result.error?.message, promise)
           clearInstanceReferences()
         }
         is PayPalPaymentAuthResult.NoResult -> {}
@@ -132,15 +169,21 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
       val result = venmoLauncher.handleReturnToApp(pending, intent)
       when (result) {
         is VenmoPaymentAuthResult.Success -> {
-          venmoClientRefInstance?.tokenize(result) { tokenResult ->
-            handleVenmoTokenResult(tokenResult, promise)
-            PendingRequestStore.instance.clearVenmoPendingRequest(activity)
+          PendingRequestStore.instance.clearVenmoPendingRequest(activity)
+          val client = venmoClientRefInstance
+          if (client != null) {
+            client.tokenize(result) { tokenResult ->
+              handleVenmoTokenResult(tokenResult, promise)
+              clearInstanceReferences()
+            }
+          } else {
+            moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, "VenmoClient not initialized", promise)
             clearInstanceReferences()
           }
         }
         is VenmoPaymentAuthResult.Failure -> {
-          moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, result.error?.message, promise)
           PendingRequestStore.instance.clearVenmoPendingRequest(activity)
+          moduleHandlers.resolveError(EXCEPTION_TYPES.KOTLIN_EXCEPTION.value, ERROR_TYPES.TOKENIZE_VAULT_PAYMENT_ERROR.value, result.error?.message, promise)
           clearInstanceReferences()
         }
         is VenmoPaymentAuthResult.NoResult -> {}
@@ -158,6 +201,7 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
   }
 
   private fun clearInstanceReferences() {
+    activeActivityRef = null
     threeDSecureClientRefInstance = null
     promiseRefInstance = null
     payPalClientRefInstance = null
@@ -249,8 +293,10 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
   override fun requestBillingAgreement(options: Map<String, String>): Promise<Map<String, String>> {
     val promise = Promise<Map<String, String>>()
     try {
+      ensureListenersRegistered()
       val activity = requireActivity()
       clearInstanceReferences()
+      activeActivityRef = WeakReference(activity)
       promiseRefInstance = promise
       val fallbackUrl = options["fallbackUrlScheme"] ?: getDefaultFallbackScheme()
       val client = PayPalClient(
@@ -287,8 +333,10 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
 
   override fun requestOneTimePayment(options: Map<String, String>): Promise<Map<String, String>> {
     val promise = Promise<Map<String, String>>()
+    ensureListenersRegistered()
     val activity = requireActivity()
     clearInstanceReferences()
+    activeActivityRef = WeakReference(activity)
     promiseRefInstance = promise
     try {
       val fallbackUrl = options["fallbackUrlScheme"] ?: getDefaultFallbackScheme()
@@ -366,8 +414,10 @@ class ExpoBraintree : HybridExpoBraintreeSpec() {
 
   override fun requestVenmoNonce(options: Map<String, String>): Promise<Map<String, String>> {
     val promise = Promise<Map<String, String>>()
+    ensureListenersRegistered()
     val activity = requireActivity()
     clearInstanceReferences()
+    activeActivityRef = WeakReference(activity)
     promiseRefInstance = promise
     try {
       val fallbackUrl = options["fallbackUrlScheme"] ?: getDefaultFallbackScheme()
